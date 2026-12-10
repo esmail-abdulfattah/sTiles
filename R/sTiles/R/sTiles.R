@@ -1184,7 +1184,8 @@ print.sTiles_summary <- function(x, ...) {
 
 # STILES_ORD_* ids -> names, to report which ordering won.
 .sTiles_ordering_names <- c(rcm = 1L, metis = 2L, scotch = 3L, ascotch = 4L,
-                            fscotch = 5L, amd = 6L, camd = 7L, colamd = 8L)
+                            fscotch = 5L, amd = 6L, camd = 7L, colamd = 8L,
+                            pmetis = 9L)
 
 # Does the loaded solver export sTiles_compute_ordering? Releases up to
 # Version_2026.09.04 do not.
@@ -1205,9 +1206,8 @@ print.sTiles_summary <- function(x, ...) {
 #'   matrix. Only the lower triangle is read.
 #' @param tile_size `> 0` ranks the candidates by the number of occupied
 #'   `tile_size` x `tile_size` blocks in the factor, the tiled solver's cost
-#'   model (default 40, as in [sTiles()]). `0` ranks them by exact nnz(L), which
-#'   needs a solver built with that ranking; the released builds do not have it
-#'   and report an error.
+#'   model (default 40, as in [sTiles()]). `0` ranks them by exact nnz(L)
+#'   (solver releases before 2026.12.10 report an error).
 #' @param cores Candidates are evaluated concurrently, one thread each.
 #' @details The preprocessing is the solver's own: nodes whose degree exceeds
 #'   five times the mean are pulled out of the graph, the rest is ordered, and
@@ -1222,7 +1222,7 @@ print.sTiles_summary <- function(x, ...) {
 #'       matrix.}
 #'     \item{`winner`}{Name of the ordering that won, e.g. `"camd"`.}
 #'     \item{`nblocks`, `range`, `parent`}{The separator tree when the winner is
-#'       a nested dissection (SCOTCH, METIS): block `k` spans permuted positions
+#'       a nested dissection (SCOTCH, FSCOTCH, parallel METIS): block `k` spans permuted positions
 #'       `range[k]:(range[k + 1] - 1)` and `parent[k]` is its parent block, `0`
 #'       at a root. Minimum-degree orderings and RCM have no such structure and
 #'       return `nblocks = 0` with empty `range` and `parent`.}

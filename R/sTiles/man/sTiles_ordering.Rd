@@ -12,9 +12,8 @@ matrix. Only the lower triangle is read.}
 
 \item{tile_size}{`> 0` ranks the candidates by the number of occupied
 `tile_size` x `tile_size` blocks in the factor, the tiled solver's cost
-model (default 40, as in [sTiles()]). `0` ranks them by exact nnz(L), which
-needs a solver built with that ranking; the released builds do not have it
-and report an error.}
+model (default 40, as in [sTiles()]). `0` ranks them by exact nnz(L)
+(solver releases before 2026.12.10 report an error).}
 
 \item{cores}{Candidates are evaluated concurrently, one thread each.}
 }
@@ -26,7 +25,7 @@ A list of class `"sTiles_ordering"`, all indices 1-based:
       matrix.}
     \item{`winner`}{Name of the ordering that won, e.g. `"camd"`.}
     \item{`nblocks`, `range`, `parent`}{The separator tree when the winner is
-      a nested dissection (SCOTCH, METIS): block `k` spans permuted positions
+      a nested dissection (SCOTCH, FSCOTCH, parallel METIS): block `k` spans permuted positions
       `range[k]:(range[k + 1] - 1)` and `parent[k]` is its parent block, `0`
       at a root. Minimum-degree orderings and RCM have no such structure and
       return `nblocks = 0` with empty `range` and `parent`.}
