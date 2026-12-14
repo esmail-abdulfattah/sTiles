@@ -1185,7 +1185,7 @@ print.sTiles_summary <- function(x, ...) {
 # STILES_ORD_* ids -> names, to report which ordering won.
 .sTiles_ordering_names <- c(rcm = 1L, metis = 2L, scotch = 3L, ascotch = 4L,
                             fscotch = 5L, amd = 6L, camd = 7L, colamd = 8L,
-                            pmetis = 9L)
+                            tmetis = 9L)
 
 # Does the loaded solver export sTiles_compute_ordering? Releases up to
 # Version_2026.09.04 do not.

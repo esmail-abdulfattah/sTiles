@@ -78,7 +78,7 @@
 #define STILES_ORD_AMD                     6   /* Approximate minimum degree   */
 #define STILES_ORD_CAMD                    7   /* Constrained AMD              */
 #define STILES_ORD_COLAMD                  8   /* Column AMD                   */
-#define STILES_ORD_PMETIS                  9   /* Parallel METIS (OpenMP ND)   */
+#define STILES_ORD_TMETIS                  9   /* Parallel METIS (OpenMP ND)   */
 
 /* STILES_PARAM_TILE_TYPE */
 #define STILES_TILE_DENSE                  0   /* Dense tiles                   */
@@ -179,7 +179,7 @@ void sTiles_set_control_param(int index, int value);
  *   - 2: Ordering candidate list (set via sTiles_set_ordering_mode):
  *        0 = adaptive (default); digits 1..9 = exact candidate set
  *        (1=RCM 2=METIS 3=SCOTCH 4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD
- *        9=PMETIS)
+ *        9=TMETIS)
  *   - 3: Tile type mode (set via sTiles_set_tile_type_mode):
  *        0=dense, 1=semisparse, 2=non-uniform, 3=auto, 4=multifrontal
  *        Default: 3 (auto) on all platforms; 4 is never auto-selected
@@ -211,7 +211,7 @@ void sTiles_reset_all_params(void);
 
 /** Bake-off candidate list: 0 = adaptive (default); digits 1..9 select the
  *  exact set of orderings to evaluate (STILES_ORD_*: 1=RCM 2=METIS 3=SCOTCH
- *  4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD 9=PMETIS). A single digit pins one
+ *  4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD 9=TMETIS). A single digit pins one
  *  ordering, e.g. sTiles_set_ordering_mode(STILES_ORD_AMD). */
 void sTiles_set_ordering_mode(int value);
 
@@ -234,7 +234,7 @@ void sTiles_set_ordering_mode(int value);
  *  range, parent    [n+1] and [n] out, the separator tree of a nested winner:
  *                   block k spans permuted positions [range[k], range[k+1]) and
  *                   parent[k] is its parent block, -1 at a root. Both may be
- *                   NULL. SCOTCH, FSCOTCH and PMETIS return one; minimum-
+ *                   NULL. SCOTCH, FSCOTCH and TMETIS return one; minimum-
  *                   degree orderings and RCM have no such structure and leave
  *                   *nblocks at 0.
  *  nblocks          out, number of blocks written, 0 when not nested
