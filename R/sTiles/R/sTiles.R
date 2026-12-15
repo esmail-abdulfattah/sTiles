@@ -207,16 +207,20 @@ NULL
 # .sTiles_ci_candidates() is best-first and always ends at the default build,
 # so a release that does not carry the CPU-specific asset (an older tag, or a
 # lane that failed to publish) still installs instead of erroring.
-.sTiles_download_from_release <- function(force = FALSE) {
+#
+# fallback = TRUE settles for an already cached solver when the download
+# fails; sTiles_install_library() passes FALSE, so asking for a release never
+# reports success while still on an older one.
+.sTiles_download_from_release <- function(force = FALSE, fallback = TRUE) {
     if (nzchar(Sys.getenv("STILES_NO_DOWNLOAD", ""))) return(NA_character_)
     for (cand in .sTiles_ci_candidates()) {
-        got <- .sTiles_download_one(cand, force)
+        got <- .sTiles_download_one(cand, force, fallback)
         if (!is.na(got)) return(got)
     }
     NA_character_
 }
 
-.sTiles_download_one <- function(ci, force = FALSE) {
+.sTiles_download_one <- function(ci, force = FALSE, fallback = TRUE) {
     fname <- .sTiles_lib_filename()
     repo  <- Sys.getenv("STILES_RELEASE_REPO", "esmail-abdulfattah/sTiles")
     tag   <- Sys.getenv("STILES_RELEASE_TAG", "")
@@ -233,6 +237,7 @@ NULL
         if (file.exists(lib) && !force) return(lib)
     } else {
         # Offline: use whatever is already cached rather than failing.
+        if (!fallback) return(NA_character_)
         have <- .sTiles_cached_libs(ci, fname)
         if (length(have)) return(have[1])
         return(NA_character_)
@@ -241,6 +246,10 @@ NULL
     base <- Sys.getenv("STILES_RELEASE_BASE_URL",
                        sprintf("https://github.com/%s/releases/download/%s", repo, tag))
     url <- sprintf("%s/%s.zip", base, ci)
+    # R's default 60 s timeout cuts a 5-50 MB zip short on a slow link; allow
+    # 30 min, or more if the user already asked for it.
+    op <- options(timeout = max(1800, getOption("timeout", 60)))
+    on.exit(options(op), add = TRUE)
     ok <- tryCatch({
         dir.create(dest, recursive = TRUE, showWarnings = FALSE)
         tmp <- tempfile(fileext = ".zip")
@@ -282,8 +291,12 @@ NULL
         unlink(old[basename(old) == ci | grepl("^(v|Version_)?[0-9]", basename(old))], recursive = TRUE)
         return(lib)
     }
+    if (!fallback) return(NA_character_)
     have <- .sTiles_cached_libs(ci, fname)          # download failed: fall back
-    if (length(have)) have[1] else NA_character_
+    if (!length(have)) return(NA_character_)
+    message("sTiles: using the cached ", basename(dirname(dirname(have[1]))),
+            " instead; run sTiles_install_library() to retry.")
+    have[1]
 }
 
 # Drop the loaded solver copies so a freshly downloaded one can replace them
@@ -472,12 +485,13 @@ sTiles_install_library <- function(tag = NULL, variant = NULL, force = FALSE) {
     if (!is.null(tag)) Sys.setenv(STILES_RELEASE_TAG = tag)
     if (!is.null(variant)) Sys.setenv(STILES_VARIANT = variant)
 
-    got <- .sTiles_download_from_release(force = isTRUE(force))
+    got <- .sTiles_download_from_release(force = isTRUE(force), fallback = FALSE)
     if (is.na(got) || !file.exists(got))
-        stop("could not install the sTiles solver library. Check the network ",
-             "connection, or download the shared library for this platform ",
-             "from ", .sTiles_release_page(), " by hand and point STILES_LIB ",
-             "at it.", call. = FALSE)
+        stop("could not install the sTiles solver library; any solver cached ",
+             "before is unchanged. Check the network connection, or download ",
+             "the shared library for this platform from ",
+             .sTiles_release_page(), " by hand and point STILES_LIB at it.",
+             call. = FALSE)
     got <- normalizePath(got)
     message("sTiles: solver installed at ", got)
     invisible(got)
