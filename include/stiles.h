@@ -125,6 +125,11 @@
 #define STILES_BW_CONSERVATIVE             0   /* Bandwidth = tile width - 1    */
 #define STILES_BW_TIGHT                    1   /* Bandwidth = la - fa           */
 
+/* sTiles_set_sparse_wide_solve */
+#define STILES_WIDE_SOLVE_PROBE            0   /* Time both paths once, keep the winner */
+#define STILES_WIDE_SOLVE_BLOCKS           1   /* Column blocks, no timing      */
+#define STILES_WIDE_SOLVE_SUPERNODAL       2   /* Supernodal, no timing         */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -316,6 +321,14 @@ void sTiles_set_memory_estimate(int enable);
 int  sTiles_get_memory_estimate(void);
 void sTiles_set_bw_mode(int mode);
 int  sTiles_get_bw_mode(void);
+/** Sparse backend, a solve with more columns than the block width (tile size).
+ *  STILES_WIDE_SOLVE_PROBE (default): the first such solve of a factor times
+ *  column blocks against supernodal and keeps the winner; worth it when the
+ *  factor is solved many times. STILES_WIDE_SOLVE_BLOCKS / _SUPERNODAL fix the
+ *  path with no timing, for a caller that factors once and solves once.
+ *  Call sTiles_expert_user() first, and set it before sTiles_init. */
+void sTiles_set_sparse_wide_solve(int mode);
+int  sTiles_get_sparse_wide_solve(void);
 // Global enable for the corner-probe tree-reduction activation. 0 = off (default), 1 = on.
 // Call sTiles_expert_user() first. Env var STILES_CORNER_PROBE_ACTIVATE=1 is also honored.
 void sTiles_set_tree_path_enable(int on);
