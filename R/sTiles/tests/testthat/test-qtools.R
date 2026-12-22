@@ -46,6 +46,10 @@ test_that("qsample: constraints, seeds, given samples, a list of Q", {
     A <- rbind(rep(1, n), sin(seq_len(n))); e <- c(0, 1)
     set.seed(3); s1 <- sTiles_qsample(4, Q, b = rep(1, n), constr = list(A = A, e = e))
     set.seed(3); s2 <- sTiles_qsample(4, Q, b = rep(1, n), constr = list(A = A, e = e))
+    # seed = 0 is seed = NULL
+    set.seed(3); s0 <- sTiles_qsample(4, Q, b = rep(1, n), constr = list(A = A, e = e), seed = 0)
+    expect_identical(s0, s1)
+    expect_error(sTiles_qsample(2, Q, seed = -1), "seed must be")
     expect_identical(s1, s2)
     expect_named(s1, c("sample", "logdens", "mean"))
     expect_equal(dim(s1$sample), c(n, 4L))

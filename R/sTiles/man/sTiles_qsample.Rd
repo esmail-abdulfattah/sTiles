@@ -31,9 +31,9 @@ of these vectors instead of drawing new ones (a single `Q` only).}
 
 \item{constr}{`NULL`, or `list(A = , e = )`, shared by all matrices.}
 
-\item{seed}{`NULL` draws the seed from R's random numbers, so [set.seed()]
-makes the call repeatable; a positive whole number sets it (only its low
-32 bits count).}
+\item{seed}{`NULL` or `0` draws the seed from R's random numbers, so
+[set.seed()] makes the call repeatable; a positive whole number sets it
+(only its low 32 bits count).}
 
 \item{cores}{Threads to use.}
 

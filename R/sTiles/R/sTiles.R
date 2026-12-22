@@ -1359,11 +1359,12 @@ print.sTiles_ordering <- function(x, ...) {
     list(A = A, e = e, nc = nrow(A))
 }
 
-# NULL: drawn from R's random numbers, so set.seed() makes the call repeatable
+# NULL or 0: drawn from R's random numbers, so set.seed() makes the call repeatable
 .sTiles_q_seed <- function(seed) {
-    if (is.null(seed)) return(as.double(sample.int(.Machine$integer.max, 1L)))
+    if (is.null(seed) || isTRUE(is.numeric(seed) && length(seed) == 1L && seed == 0))
+        return(as.double(sample.int(.Machine$integer.max, 1L)))
     if (length(seed) != 1L || !is.finite(seed) || seed < 1 || seed != round(seed))
-        stop("seed must be NULL or a positive whole number", call. = FALSE)
+        stop("seed must be NULL, 0 or a positive whole number", call. = FALSE)
     as.double(seed)
 }
 
@@ -1506,9 +1507,9 @@ sTiles_qinv <- function(Q, constr = NULL, cores = 1L, ordering = 9L) {
 #' @param sample `NULL`, or a matrix of `n` columns: return the log densities
 #'   of these vectors instead of drawing new ones (a single `Q` only).
 #' @param constr `NULL`, or `list(A = , e = )`, shared by all matrices.
-#' @param seed `NULL` draws the seed from R's random numbers, so [set.seed()]
-#'   makes the call repeatable; a positive whole number sets it (only its low
-#'   32 bits count).
+#' @param seed `NULL` or `0` draws the seed from R's random numbers, so
+#'   [set.seed()] makes the call repeatable; a positive whole number sets it
+#'   (only its low 32 bits count).
 #' @inheritParams sTiles_qsolve
 #' @return For one `Q`, a list: `sample` (the samples as columns), `logdens` (their
 #'   log densities) and `mean` (the mean, corrected onto the constraints if
