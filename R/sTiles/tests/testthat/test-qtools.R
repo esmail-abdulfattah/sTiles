@@ -47,21 +47,21 @@ test_that("qsample: constraints, seeds, given samples, a list of Q", {
     set.seed(3); s1 <- sTiles_qsample(4, Q, b = rep(1, n), constr = list(A = A, e = e))
     set.seed(3); s2 <- sTiles_qsample(4, Q, b = rep(1, n), constr = list(A = A, e = e))
     expect_identical(s1, s2)
-    expect_named(s1, c("x", "logdens", "mean"))
-    expect_equal(dim(s1$x), c(n, 4L))
-    expect_lt(max(abs(A %*% s1$x - e)), 1e-6)
+    expect_named(s1, c("sample", "logdens", "mean"))
+    expect_equal(dim(s1$sample), c(n, 4L))
+    expect_lt(max(abs(A %*% s1$sample - e)), 1e-6)
     W <- Qi %*% t(A); m <- Qi %*% rep(1, n)
     expect_lt(max(abs(s1$mean - (m - W %*% solve(A %*% W, A %*% m - e)))), 1e-8)
-    ld <- sTiles_qsample(Q = Q, b = rep(1, n), sample = s1$x, constr = list(A = A, e = e))$logdens
+    ld <- sTiles_qsample(Q = Q, b = rep(1, n), sample = s1$sample, constr = list(A = A, e = e))$logdens
     expect_equal(ld, s1$logdens, tolerance = 1e-12)
 
     set.seed(5); many <- sTiles_qsample(c(2, 3, 4), list(Q, 2 * Q, 3 * Q), cores = 2)
     set.seed(5); one <- sTiles_qsample(2, Q)
     expect_length(many, 3)
-    expect_equal(vapply(many, function(r) ncol(r$x), 1L), c(2L, 3L, 4L))
-    expect_equal(many[[1]]$x, one$x, tolerance = 1e-12)
+    expect_equal(vapply(many, function(r) ncol(r$sample), 1L), c(2L, 3L, 4L))
+    expect_equal(many[[1]]$sample, one$sample, tolerance = 1e-12)
     expect_error(sTiles_qsample(2, list(Q, grid_q(10))), "one sparsity pattern")
-    expect_error(sTiles_qsample(2, list(Q, Q), sample = s1$x), "single Q")
+    expect_error(sTiles_qsample(2, list(Q, Q), sample = s1$sample), "single Q")
 })
 
 test_that("qlogdet matches determinant(), and warns on dependent constraints", {
@@ -133,9 +133,17 @@ test_that("every q-tool takes an ordering, and the results do not depend on it",
         expect_lt(max(abs(m[[2]]$mean)), 1e-12)
     }
     # the factor, and with it the samples for a seed, follows the ordering
-    expect_false(isTRUE(all.equal(sTiles_qsample(1, Q, seed = 4, ordering = 9L)$x,
-                                  sTiles_qsample(1, Q, seed = 4, ordering = 1L)$x)))
+    expect_false(isTRUE(all.equal(sTiles_qsample(1, Q, seed = 4, ordering = 9L)$sample,
+                                  sTiles_qsample(1, Q, seed = 4, ordering = 1L)$sample)))
     expect_error(sTiles_qsolve(Q, b, ordering = 10L), "Unknown ordering")
+    # NULL is the default, 9
+    expect_identical(sTiles_qsolve(Q, b, ordering = NULL), sTiles_qsolve(Q, b))
+    expect_identical(sTiles_qinv(Q, ordering = NULL), sTiles_qinv(Q))
+    expect_identical(sTiles_qlogdet(Q, ordering = NULL), sTiles_qlogdet(Q))
+    expect_identical(sTiles_qsample(2, Q, seed = 4, ordering = NULL), sTiles_qsample(2, Q, seed = 4))
+    expect_identical(sTiles_qsample(2, list(Q, 2 * Q), seed = 4, ordering = NULL),
+                     sTiles_qsample(2, list(Q, 2 * Q), seed = 4))
+    expect_identical(sTiles_qreordering(Q, ordering = NULL), sTiles_qreordering(Q))
 })
 
 test_that("the q-tools print nothing", {
@@ -149,6 +157,22 @@ test_that("the q-tools print nothing", {
         "invisible(sTiles_qsample(2, Q, seed = 1)); invisible(sTiles_qlogdet(Q, d = c(0, 1), cores = 2)); ",
         "invisible(sTiles_qreordering(Q)); cat('done\\n')"))), stdout = TRUE, stderr = TRUE)
     expect_identical(out, "done")
+})
+
+test_that("mclapply after a threaded call does not hang", {
+    skip_no_qtools()
+    skip_on_os("windows")   # no fork
+    # the parent leaves OpenMP threads behind; a forked copy must not wait for them
+    out <- suppressWarnings(system2(file.path(R.home("bin"), "Rscript"), c("-e", shQuote(paste0(
+        "suppressMessages(library(sTiles)); Q <- Matrix::bandSparse(900, k = c(0, 1), ",
+        "diagonals = list(rep(4, 900), rep(-1, 899)), symmetric = TRUE); ",
+        "ref <- sTiles_qsample(2, Q, seed = 1, cores = 2)$sample; ",
+        "got <- parallel::mclapply(1:2, function(k) sTiles_qsample(2, Q, seed = 1, cores = 2)$sample, ",
+        "mc.cores = 2); ",
+        "cat(if (max(abs(got[[2]] - ref)) < 1e-12) 'same' else 'differ', '\\n')"))),
+        stdout = TRUE, stderr = TRUE, timeout = 120))
+    expect_false(identical(attr(out, "status"), 124L), info = "the forked copies hung")
+    expect_identical(trimws(out), "same")    # and nothing printed
 })
 
 test_that("q-tool arguments are checked", {

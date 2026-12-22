@@ -406,7 +406,7 @@ SEXP sTiles_qsample_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP v_, SEXP ns_, S
                               REAL(x), REAL(ld), REAL(mean), msg, Q_MSG);
     if (rc) { UNPROTECT(3); Rf_error("%s", msg); }
     SEXP vals[3] = {x, ld, mean};
-    const char* names[] = {"x", "logdens", "mean", "warnings", ""};
+    const char* names[] = {"sample", "logdens", "mean", "warnings", ""};
     SEXP out = q_result(names, vals, 3, msg);
     UNPROTECT(3);
     return out;
@@ -430,7 +430,7 @@ SEXP sTiles_qsample_many_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP V_, SEXP n
                                    Rf_asInteger(ordering_), REAL(x), REAL(ld), REAL(mean), msg, Q_MSG);
     if (rc) { UNPROTECT(3); Rf_error("%s", msg); }
     SEXP vals[3] = {x, ld, mean};
-    const char* names[] = {"x", "logdens", "mean", "warnings", ""};
+    const char* names[] = {"sample", "logdens", "mean", "warnings", ""};
     SEXP out = q_result(names, vals, 3, msg);
     UNPROTECT(3);
     return out;

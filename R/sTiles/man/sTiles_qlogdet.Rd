@@ -21,9 +21,9 @@ result.}
 \item{ordering}{The fill-reducing ordering: `9` parallel nested dissection
 (the default), `1` reverse Cuthill-McKee, `2` METIS, `3`, `4`, `5` SCOTCH
 and two variants, `6` AMD, `7` CAMD, `8` COLAMD, `0` chosen by sTiles;
-several digits, such as `167`, take the best of those orderings. The
-default gives the same ordering at any number of cores; see
-[sTiles_qreordering()].}
+several digits, such as `167`, take the best of those orderings; `NULL`
+means the default. The default gives the same ordering at any number of
+cores; see [sTiles_qreordering()].}
 }
 \value{
 A numeric vector, one value per entry of `d`.

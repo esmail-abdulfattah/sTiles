@@ -40,12 +40,12 @@ makes the call repeatable; a positive whole number sets it (only its low
 \item{ordering}{The fill-reducing ordering: `9` parallel nested dissection
 (the default), `1` reverse Cuthill-McKee, `2` METIS, `3`, `4`, `5` SCOTCH
 and two variants, `6` AMD, `7` CAMD, `8` COLAMD, `0` chosen by sTiles;
-several digits, such as `167`, take the best of those orderings. The
-default gives the same ordering at any number of cores; see
-[sTiles_qreordering()].}
+several digits, such as `167`, take the best of those orderings; `NULL`
+means the default. The default gives the same ordering at any number of
+cores; see [sTiles_qreordering()].}
 }
 \value{
-For one `Q`, a list: `x` (the samples as columns), `logdens` (their
+For one `Q`, a list: `sample` (the samples as columns), `logdens` (their
   log densities) and `mean` (the mean, corrected onto the constraints if
   any). For a list `Q`, a list of these, one per matrix.
 }
@@ -69,7 +69,7 @@ if (sTiles_available()) {
                           symmetric = TRUE)
   set.seed(1)
   s <- sTiles_qsample(5, Q, constr = list(A = rep(1, 100), e = 0))
-  colSums(s$x)
+  colSums(s$sample)
   many <- sTiles_qsample(5, list(Q, 2 * Q, 3 * Q), cores = 2)
   length(many)
 }

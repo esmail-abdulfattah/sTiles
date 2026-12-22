@@ -555,6 +555,7 @@ sTiles_install_library <- function(tag = NULL, variant = NULL, force = FALSE) {
     .sTiles$pkgname <- pkgname
     .sTiles$sym <- new.env(parent = emptyenv())
     .sTiles$pool <- list()  # loaded library copies; see .sTiles_lib_for_handle
+    .sTiles$pid <- Sys.getpid()  # differs in a forked copy; see .sTiles_q_cores
 }
 
 # A cached solver is reused as it is, and loading never reaches the network, so
@@ -1381,6 +1382,20 @@ print.sTiles_ordering <- function(x, ...) {
     as.integer(x)
 }
 
+# A forked copy of R (mclapply, makeForkCluster, future's multicore) keeps the
+# parent's OpenMP state but not its threads, so a call with cores > 1 waits
+# forever for them. Such a copy runs on one core, silently.
+.sTiles_q_cores <- function(cores) {
+    cores <- .sTiles_q_whole(cores, "cores")
+    if (cores > 1L && !identical(Sys.getpid(), .sTiles$pid)) cores <- 1L
+    cores
+}
+
+# NULL = the default, 9
+.sTiles_q_ordering <- function(ordering) {
+    if (is.null(ordering)) 9L else .sTiles_q_whole(ordering, "ordering", 0)
+}
+
 .sTiles_q_warn <- function(msg) {
     if (nzchar(msg))
         for (w in unique(strsplit(msg, "\n", fixed = TRUE)[[1L]])) warning(w, call. = FALSE)
@@ -1412,9 +1427,9 @@ print.sTiles_ordering <- function(x, ...) {
 #' @param ordering The fill-reducing ordering: `9` parallel nested dissection
 #'   (the default), `1` reverse Cuthill-McKee, `2` METIS, `3`, `4`, `5` SCOTCH
 #'   and two variants, `6` AMD, `7` CAMD, `8` COLAMD, `0` chosen by sTiles;
-#'   several digits, such as `167`, take the best of those orderings. The
-#'   default gives the same ordering at any number of cores; see
-#'   [sTiles_qreordering()].
+#'   several digits, such as `167`, take the best of those orderings; `NULL`
+#'   means the default. The default gives the same ordering at any number of
+#'   cores; see [sTiles_qreordering()].
 #' @return `X`, with the shape of `B`.
 #' @seealso [sTiles_solve()], to solve many times with one factorization.
 #' @examples
@@ -1435,7 +1450,7 @@ sTiles_qsolve <- function(Q, B, method = c("solve", "forward", "backward"), core
     storage.mode(X) <- "double"
     if (!all(is.finite(X))) stop("B has NA or infinite values", call. = FALSE)
     res <- .sTiles_q_call("sTiles_qsolve_R", q$n, q$i, q$j, q$x, X, method,
-                          .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))
+                          .sTiles_q_cores(cores), .sTiles_q_ordering(ordering))
     if (is.null(dim(B))) as.vector(res$x) else res$x
 }
 
@@ -1467,7 +1482,7 @@ sTiles_qinv <- function(Q, constr = NULL, cores = 1L, ordering = 9L) {
     q <- .sTiles_q_triplets(Q)
     cs <- .sTiles_q_constr(constr, q$n)
     res <- .sTiles_q_call("sTiles_qinv_R", q$n, q$i, q$j, q$x, cs$A, cs$nc,
-                          .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))
+                          .sTiles_q_cores(cores), .sTiles_q_ordering(ordering))
     Matrix::sparseMatrix(i = pmin(res$row, res$col) + 1L, j = pmax(res$row, res$col) + 1L,
                          x = res$x, dims = c(q$n, q$n), symmetric = TRUE)
 }
@@ -1495,7 +1510,7 @@ sTiles_qinv <- function(Q, constr = NULL, cores = 1L, ordering = 9L) {
 #'   makes the call repeatable; a positive whole number sets it (only its low
 #'   32 bits count).
 #' @inheritParams sTiles_qsolve
-#' @return For one `Q`, a list: `x` (the samples as columns), `logdens` (their
+#' @return For one `Q`, a list: `sample` (the samples as columns), `logdens` (their
 #'   log densities) and `mean` (the mean, corrected onto the constraints if
 #'   any). For a list `Q`, a list of these, one per matrix.
 #' @details With linearly dependent constraints the log densities are
@@ -1507,15 +1522,15 @@ sTiles_qinv <- function(Q, constr = NULL, cores = 1L, ordering = 9L) {
 #'                           symmetric = TRUE)
 #'   set.seed(1)
 #'   s <- sTiles_qsample(5, Q, constr = list(A = rep(1, 100), e = 0))
-#'   colSums(s$x)
+#'   colSums(s$sample)
 #'   many <- sTiles_qsample(5, list(Q, 2 * Q, 3 * Q), cores = 2)
 #'   length(many)
 #' }
 #' @export
 sTiles_qsample <- function(n = 1L, Q, b = NULL, mu = NULL, sample = NULL, constr = NULL,
                            seed = NULL, cores = 1L, ordering = 9L) {
-    cores <- .sTiles_q_whole(cores, "cores")
-    ordering <- .sTiles_q_whole(ordering, "ordering", 0)
+    cores <- .sTiles_q_cores(cores)
+    ordering <- .sTiles_q_ordering(ordering)
     if (is.list(Q) && !is.data.frame(Q) && !methods::is(Q, "Matrix")) {
         if (!is.null(sample)) stop("sample is for a single Q", call. = FALSE)
         return(.sTiles_qsample_many(n, Q, b, mu, constr, seed, cores, ordering))
@@ -1562,7 +1577,7 @@ sTiles_qsample <- function(n = 1L, Q, b = NULL, mu = NULL, sample = NULL, constr
     # doubles: n x samples can pass 2^31
     ends <- cumsum(as.double(ns)); starts <- ends - ns
     lapply(seq_len(ng), function(k) {
-        list(x = matrix(res$x[(starts[k] * q$n + 1):(ends[k] * q$n)], nrow = q$n),
+        list(sample = matrix(res$sample[(starts[k] * q$n + 1):(ends[k] * q$n)], nrow = q$n),
              logdens = res$logdens[(starts[k] + 1):ends[k]],
              mean = res$mean[, k])
     })
@@ -1594,7 +1609,7 @@ sTiles_qlogdet <- function(Q, d = 0, constr = NULL, cores = 1L, ordering = 9L) {
     d <- as.double(d)
     if (!all(is.finite(d))) stop("d has NA or infinite values", call. = FALSE)
     .sTiles_q_call("sTiles_qlogdet_R", q$n, q$i, q$j, q$x, d, cs$A, cs$nc,
-                   .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))$x
+                   .sTiles_q_cores(cores), .sTiles_q_ordering(ordering))$x
 }
 
 #' The fill-reducing ordering of a sparse symmetric matrix
@@ -1618,6 +1633,6 @@ sTiles_qlogdet <- function(Q, d = 0, constr = NULL, cores = 1L, ordering = 9L) {
 #' @export
 sTiles_qreordering <- function(Q, ordering = 9L, cores = 1L) {
     q <- .sTiles_q_triplets(Q)
-    .sTiles_q_call("sTiles_qreordering_R", q$n, q$i, q$j, .sTiles_q_whole(cores, "cores"),
-                   .sTiles_q_whole(ordering, "ordering", 0))
+    .sTiles_q_call("sTiles_qreordering_R", q$n, q$i, q$j, .sTiles_q_cores(cores),
+                   .sTiles_q_ordering(ordering))
 }
