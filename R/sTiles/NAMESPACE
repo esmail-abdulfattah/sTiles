@@ -14,6 +14,13 @@ export(sTiles_selinv)       # selected inverse; reuse factorization
 export(sTiles_close)
 export(sTiles_ordering)     # fill-reducing permutation only, no factorization
 
+# -- q-tools: one call each, no handle --
+export(sTiles_qsolve)
+export(sTiles_qinv)
+export(sTiles_qsample)    # one Q, or a list of Q's with one pattern
+export(sTiles_qlogdet)
+export(sTiles_qreordering)
+
 # -- results --
 export(sTiles_logdet)
 export(sTiles_selinv_diag)  # marginal variances, diag(Q^-1)

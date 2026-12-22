@@ -40,6 +40,13 @@ NULL
            "libstiles.so")
 }
 
+.sTiles_qtools_filename <- function() {
+    switch(Sys.info()[["sysname"]],
+           Darwin  = "libqtools.dylib",
+           Windows = "libqtools.dll",
+           "libqtools.so")
+}
+
 .sTiles_platform_tag <- function() {
     sysname <- Sys.info()[["sysname"]]
     machine <- Sys.info()[["machine"]]
@@ -305,6 +312,10 @@ NULL
 # loaded; it holds no reference into libstiles. Returns TRUE when no copy is
 # loaded any more.
 .sTiles_unload <- function() {
+    if (!is.null(.sTiles$qtools)) {                    # holds no state between calls
+        .Call(.sc("sTiles_qtools_close_R"), .sTiles$qtools)
+        .sTiles$qtools <- NULL
+    }
     if (is.null(.sTiles$libpath)) return(TRUE)         # never loaded: nothing to do
     for (L in .sTiles$pool)
         if (.Call(.sc("sTiles_lib_busy_R"), L)) return(FALSE)
@@ -453,6 +464,8 @@ sTiles_available <- function()
 #'   \item `lib/` in a development checkout above the package;
 #'   \item the download cache, newest release first.
 #' }
+#' The q-tools ([sTiles_qsolve()] and the others) use `libqtools` from the same
+#' directory as the solver found, or the file `STILES_QTOOLS_LIB` names.
 #'
 #' @param tag Release tag to install, for example "Version_2026.10.19". Defaults to the
 #'   latest release.
@@ -557,15 +570,19 @@ sTiles_install_library <- function(tag = NULL, variant = NULL, force = FALSE) {
                 "and restart R to update it.")
 }
 
-# Load the glue DLL, then locate/download libstiles and load its first copy.
-# Idempotent; called from every native entry point.
-.sTiles_ensure_loaded <- function() {
+.sTiles_load_glue <- function() {
     if (is.null(.sTiles$dll)) {
         gluepath <- file.path(.sTiles$libname, .sTiles$pkgname, "libs",
                               .Platform$r_arch,
                               paste0(.sTiles$pkgname, .Platform$dynlib.ext))
         .sTiles$dll <- dyn.load(gluepath)
     }
+}
+
+# Load the glue DLL, then locate/download libstiles and load its first copy.
+# Idempotent; called from every native entry point.
+.sTiles_ensure_loaded <- function() {
+    .sTiles_load_glue()
     if (!is.null(.sTiles$libpath)) return(invisible())
     .sTiles_check_cpu()
     libpath <- .sTiles_find_lib(.sTiles$libname, .sTiles$pkgname)
@@ -1270,4 +1287,337 @@ print.sTiles_ordering <- function(x, ...) {
         if (x$nblocks > 0) paste0(" (nested, ", x$nblocks, " blocks)") else "",
         "\n")
     invisible(x)
+}
+
+# ---------------------------------------------------------------------------
+# q-tools: one call each, no handle
+# ---------------------------------------------------------------------------
+
+# The q-tools run in libqtools, which carries its own copy of sTiles, so a call
+# never shares settings or memory with a handle. STILES_QTOOLS_LIB names it
+# outright; otherwise it sits next to the libstiles in use. Loaded once.
+.sTiles_qtools <- function() {
+    if (!is.null(.sTiles$qtools)) return(.sTiles$qtools)
+    path <- Sys.getenv("STILES_QTOOLS_LIB", "")
+    if (nzchar(path)) {
+        if (!file.exists(path))
+            stop("STILES_QTOOLS_LIB is set to ", path, ", which does not exist", call. = FALSE)
+        .sTiles_load_glue()
+    } else {
+        .sTiles_ensure_loaded()
+        path <- file.path(dirname(.sTiles$libpath), .sTiles_qtools_filename())
+        if (!file.exists(path))
+            stop("the q-tools need ", basename(path), " next to ", .sTiles$libpath,
+                 "; solvers released before the q-tools do not have it. Run ",
+                 "sTiles_install_library(force = TRUE), or set STILES_QTOOLS_LIB.",
+                 call. = FALSE)
+    }
+    # macOS builds carry their own libomp, which aborts on finding a second one
+    if (Sys.info()[["sysname"]] == "Darwin" && !nzchar(Sys.getenv("KMP_DUPLICATE_LIB_OK")))
+        Sys.setenv(KMP_DUPLICATE_LIB_OK = "TRUE")
+    .sTiles$qtools <- .Call(.sc("sTiles_qtools_open_R"), normalizePath(path))
+    .sTiles$qtools
+}
+
+.sTiles_has_qtools <- function() {
+    !is.null(tryCatch(.sTiles_qtools(), error = function(e) NULL))
+}
+
+# Q as 0-based triplets with i <= j, the form the q-tools read: values come
+# from the upper triangle and the pattern from both. A matrix that holds one
+# triangle only is made symmetric first.
+.sTiles_q_triplets <- function(Q, what = "Q") {
+    if (!methods::is(Q, "sparseMatrix")) Q <- methods::as(as.matrix(Q), "CsparseMatrix")
+    if (nrow(Q) != ncol(Q)) stop(what, " must be square", call. = FALSE)
+    if (!methods::is(Q, "dMatrix")) stop(what, " must hold numbers", call. = FALSE)
+    Q <- methods::as(methods::as(Q, "CsparseMatrix"), "generalMatrix")
+    if (!all(is.finite(Q@x))) stop(what, " has NA or infinite values", call. = FALSE)
+    T <- methods::as(Q, "TsparseMatrix")
+    if (all(T@i >= T@j) || all(T@i <= T@j)) {
+        Q <- Q + Matrix::t(Q)
+        Matrix::diag(Q) <- Matrix::diag(Q) / 2
+        T <- methods::as(Q, "TsparseMatrix")
+    }
+    keep <- T@i <= T@j
+    i <- T@i[keep]; j <- T@j[keep]; x <- T@x[keep]
+    ord <- order(j, i)
+    list(n = nrow(Q), i = as.integer(i[ord]), j = as.integer(j[ord]), x = as.double(x[ord]))
+}
+
+# constr = list(A = , e = ): A is nc x n (a vector for one constraint), e
+# defaults to zeros
+.sTiles_q_constr <- function(constr, n) {
+    if (is.null(constr)) return(list(A = NULL, e = NULL, nc = 0L))
+    if (is.null(constr$A)) stop("constr must be list(A = , e = )", call. = FALSE)
+    A <- if (is.null(dim(constr$A))) matrix(as.double(constr$A), nrow = 1L) else as.matrix(constr$A)
+    if (ncol(A) != n) stop("constr$A must have ", n, " columns", call. = FALSE)
+    storage.mode(A) <- "double"
+    e <- if (is.null(constr$e)) rep(0, nrow(A)) else as.double(constr$e)
+    if (length(e) != nrow(A)) stop("constr$e must have one value per row of constr$A", call. = FALSE)
+    if (!all(is.finite(A)) || !all(is.finite(e))) stop("constr has NA or infinite values", call. = FALSE)
+    list(A = A, e = e, nc = nrow(A))
+}
+
+# NULL: drawn from R's random numbers, so set.seed() makes the call repeatable
+.sTiles_q_seed <- function(seed) {
+    if (is.null(seed)) return(as.double(sample.int(.Machine$integer.max, 1L)))
+    if (length(seed) != 1L || !is.finite(seed) || seed < 1 || seed != round(seed))
+        stop("seed must be NULL or a positive whole number", call. = FALSE)
+    as.double(seed)
+}
+
+.sTiles_q_vector <- function(x, n, what) {
+    if (is.null(x)) return(NULL)
+    x <- as.double(x)
+    if (length(x) != n) stop(what, " must have length ", n, call. = FALSE)
+    if (!all(is.finite(x))) stop(what, " has NA or infinite values", call. = FALSE)
+    x
+}
+
+# one whole number >= low (cores, n, ordering)
+.sTiles_q_whole <- function(x, what, low = 1) {
+    if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x != round(x) || x < low)
+        stop(what, " must be one whole number >= ", low, call. = FALSE)
+    as.integer(x)
+}
+
+.sTiles_q_warn <- function(msg) {
+    if (nzchar(msg))
+        for (w in unique(strsplit(msg, "\n", fixed = TRUE)[[1L]])) warning(w, call. = FALSE)
+}
+
+.sTiles_q_call <- function(name, ...) {
+    lib <- .sTiles_qtools()   # loads the glue first, which .sc needs
+    res <- .Call(.sc(name), lib, ...)
+    .sTiles_q_warn(res$warnings)
+    res$warnings <- NULL
+    res
+}
+
+#' Solve a linear system with a sparse symmetric positive definite matrix
+#'
+#' Factors `Q = L L^T` and solves `Q X = B`, `L X = B` or `L^T X = B` for all
+#' columns of `B` at once, then frees the factor. `L` is the Cholesky factor
+#' with its rows and columns in the order of `Q`.
+#'
+#' The q-tools run in `libqtools`, which ships with the solver and holds its own
+#' copy of sTiles, so a call never touches a live [sTiles()] handle.
+#'
+#' @param Q A sparse symmetric positive definite matrix (`Matrix` or base). If
+#'   it holds one triangle only, it is made symmetric.
+#' @param B A vector or a matrix with `nrow(Q)` rows.
+#' @param method `"solve"` for `Q X = B`, `"forward"` for `L X = B`,
+#'   `"backward"` for `L^T X = B`.
+#' @param cores Threads to use.
+#' @param ordering The fill-reducing ordering: `9` parallel nested dissection
+#'   (the default), `1` reverse Cuthill-McKee, `2` METIS, `3`, `4`, `5` SCOTCH
+#'   and two variants, `6` AMD, `7` CAMD, `8` COLAMD, `0` chosen by sTiles;
+#'   several digits, such as `167`, take the best of those orderings. The
+#'   default gives the same ordering at any number of cores; see
+#'   [sTiles_qreordering()].
+#' @return `X`, with the shape of `B`.
+#' @seealso [sTiles_solve()], to solve many times with one factorization.
+#' @examples
+#' if (sTiles_available()) {
+#'   Q <- Matrix::bandSparse(100, k = c(0, 1),
+#'                           diagonals = list(rep(4, 100), rep(-1, 99)),
+#'                           symmetric = TRUE)
+#'   x <- sTiles_qsolve(Q, rep(1, 100))
+#'   max(abs(Q %*% x - 1))
+#' }
+#' @export
+sTiles_qsolve <- function(Q, B, method = c("solve", "forward", "backward"), cores = 1L,
+                          ordering = 9L) {
+    method <- match(match.arg(method), c("solve", "forward", "backward")) - 1L
+    q <- .sTiles_q_triplets(Q)
+    X <- if (is.null(dim(B))) matrix(as.double(B), ncol = 1L) else as.matrix(B)
+    if (nrow(X) != q$n) stop("B must have ", q$n, " rows", call. = FALSE)
+    storage.mode(X) <- "double"
+    if (!all(is.finite(X))) stop("B has NA or infinite values", call. = FALSE)
+    res <- .sTiles_q_call("sTiles_qsolve_R", q$n, q$i, q$j, q$x, X, method,
+                          .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))
+    if (is.null(dim(B))) as.vector(res$x) else res$x
+}
+
+#' Selected inverse of a sparse symmetric positive definite matrix
+#'
+#' The entries of `Q^-1` on the pattern of `Q`: marginal variances and the
+#' covariances of neighbours, without forming the dense inverse. With
+#' constraints `A x = e` they are the entries of the covariance of `x` given
+#' the constraints.
+#'
+#' @inheritParams sTiles_qsolve
+#' @param constr `NULL`, or `list(A = , e = )` with `A` a matrix of one row
+#'   per constraint (a vector for one constraint); `e` does not change the
+#'   result.
+#' @return A symmetric sparse matrix (`dsCMatrix`) with the pattern of `Q`.
+#' @seealso [sTiles_selinv_matrix()], the same from a factorization kept for
+#'   reuse.
+#' @examples
+#' if (sTiles_available()) {
+#'   Q <- Matrix::bandSparse(100, k = c(0, 1),
+#'                           diagonals = list(rep(4, 100), rep(-1, 99)),
+#'                           symmetric = TRUE)
+#'   S <- sTiles_qinv(Q)
+#'   S0 <- sTiles_qinv(Q, constr = list(A = rep(1, 100), e = 0))
+#'   head(Matrix::diag(S0))
+#' }
+#' @export
+sTiles_qinv <- function(Q, constr = NULL, cores = 1L, ordering = 9L) {
+    q <- .sTiles_q_triplets(Q)
+    cs <- .sTiles_q_constr(constr, q$n)
+    res <- .sTiles_q_call("sTiles_qinv_R", q$n, q$i, q$j, q$x, cs$A, cs$nc,
+                          .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))
+    Matrix::sparseMatrix(i = pmin(res$row, res$col) + 1L, j = pmax(res$row, res$col) + 1L,
+                         x = res$x, dims = c(q$n, q$n), symmetric = TRUE)
+}
+
+#' Samples from a Gaussian with a sparse precision matrix
+#'
+#' Draws `n` samples of `x ~ N(mu + Q^-1 b, Q^-1)`, under constraints
+#' `A x = e` if given, with their log densities. `Q` can also be a list of
+#' matrices with one sparsity pattern: then every Gaussian is sampled in one
+#' call, side by side on the cores. The normals are drawn in one stream, in
+#' the order of the matrices, so the result does not depend on `cores`; it is
+#' not the same as separate calls with one seed, which would restart the
+#' stream for each matrix (only the first matrix's samples agree).
+#'
+#' @param n Number of samples; for a list `Q`, one number for all or one per
+#'   matrix.
+#' @param Q A sparse symmetric positive definite precision matrix, or a list
+#'   of them with the same pattern.
+#' @param b,mu `NULL`, or vectors of length `nrow(Q)`; for a list `Q`, lists
+#'   with one vector (or `NULL`) per matrix.
+#' @param sample `NULL`, or a matrix of `n` columns: return the log densities
+#'   of these vectors instead of drawing new ones (a single `Q` only).
+#' @param constr `NULL`, or `list(A = , e = )`, shared by all matrices.
+#' @param seed `NULL` draws the seed from R's random numbers, so [set.seed()]
+#'   makes the call repeatable; a positive whole number sets it (only its low
+#'   32 bits count).
+#' @inheritParams sTiles_qsolve
+#' @return For one `Q`, a list: `x` (the samples as columns), `logdens` (their
+#'   log densities) and `mean` (the mean, corrected onto the constraints if
+#'   any). For a list `Q`, a list of these, one per matrix.
+#' @details With linearly dependent constraints the log densities are
+#'   determined only up to a constant, and a warning says so.
+#' @examples
+#' if (sTiles_available()) {
+#'   Q <- Matrix::bandSparse(100, k = c(0, 1),
+#'                           diagonals = list(rep(4, 100), rep(-1, 99)),
+#'                           symmetric = TRUE)
+#'   set.seed(1)
+#'   s <- sTiles_qsample(5, Q, constr = list(A = rep(1, 100), e = 0))
+#'   colSums(s$x)
+#'   many <- sTiles_qsample(5, list(Q, 2 * Q, 3 * Q), cores = 2)
+#'   length(many)
+#' }
+#' @export
+sTiles_qsample <- function(n = 1L, Q, b = NULL, mu = NULL, sample = NULL, constr = NULL,
+                           seed = NULL, cores = 1L, ordering = 9L) {
+    cores <- .sTiles_q_whole(cores, "cores")
+    ordering <- .sTiles_q_whole(ordering, "ordering", 0)
+    if (is.list(Q) && !is.data.frame(Q) && !methods::is(Q, "Matrix")) {
+        if (!is.null(sample)) stop("sample is for a single Q", call. = FALSE)
+        return(.sTiles_qsample_many(n, Q, b, mu, constr, seed, cores, ordering))
+    }
+    q <- .sTiles_q_triplets(Q)
+    cs <- .sTiles_q_constr(constr, q$n)
+    given <- NULL
+    if (!is.null(sample)) {
+        given <- as.matrix(sample)
+        if (nrow(given) != q$n) stop("sample must have ", q$n, " rows", call. = FALSE)
+        storage.mode(given) <- "double"
+        if (!all(is.finite(given))) stop("sample has NA or infinite values", call. = FALSE)
+        n <- ncol(given)
+    }
+    n <- .sTiles_q_whole(n, "n")
+    .sTiles_q_call("sTiles_qsample_R", q$n, q$i, q$j, q$x, n,
+                   .sTiles_q_vector(b, q$n, "b"), .sTiles_q_vector(mu, q$n, "mu"),
+                   cs$A, cs$e, cs$nc, given, .sTiles_q_seed(seed), cores, ordering)
+}
+
+.sTiles_qsample_many <- function(n, Qs, b, mu, constr, seed, cores, ordering) {
+    ng <- length(Qs)
+    if (ng < 1L) stop("Q is an empty list", call. = FALSE)
+    qs <- lapply(seq_len(ng), function(k) .sTiles_q_triplets(Qs[[k]], sprintf("Q[[%d]]", k)))
+    q <- qs[[1L]]
+    for (k in seq_len(ng))
+        if (qs[[k]]$n != q$n || !identical(qs[[k]]$i, q$i) || !identical(qs[[k]]$j, q$j))
+            stop("the matrices in Q must share one sparsity pattern (Q[[", k, "]] differs)", call. = FALSE)
+    if (length(n) != 1L && length(n) != ng) stop("n must have length 1 or ", ng, call. = FALSE)
+    ns <- vapply(rep_len(n, ng), .sTiles_q_whole, integer(1), what = "n")
+    per <- function(x, what) {
+        if (is.null(x)) return(NULL)
+        if (!is.list(x) || length(x) != ng) stop(what, " must be NULL or a list of ", ng, call. = FALSE)
+        if (all(vapply(x, is.null, logical(1)))) return(NULL)
+        vapply(seq_len(ng), function(k) {
+            if (is.null(x[[k]])) rep(0, q$n) else .sTiles_q_vector(x[[k]], q$n, sprintf("%s[[%d]]", what, k))
+        }, numeric(q$n))
+    }
+    cs <- .sTiles_q_constr(constr, q$n)
+    V <- vapply(qs, function(t) t$x, numeric(length(q$x)))
+    res <- .sTiles_q_call("sTiles_qsample_many_R", q$n, q$i, q$j, matrix(V, ncol = ng), ns,
+                          per(b, "b"), per(mu, "mu"), cs$A, cs$e, cs$nc, .sTiles_q_seed(seed),
+                          cores, ordering)
+    # doubles: n x samples can pass 2^31
+    ends <- cumsum(as.double(ns)); starts <- ends - ns
+    lapply(seq_len(ng), function(k) {
+        list(x = matrix(res$x[(starts[k] * q$n + 1):(ends[k] * q$n)], nrow = q$n),
+             logdens = res$logdens[(starts[k] + 1):ends[k]],
+             mean = res$mean[, k])
+    })
+}
+
+#' Log determinants of a sparse symmetric positive definite matrix
+#'
+#' `log|Q + d I|` for each value in `d`; the ordering and the symbolic
+#' analysis are done once for all of them. With constraints `A x = e` it
+#' returns `log|Q_d| + log|A Q_d^-1 A^T| - log|A A^T|`, the log of the product
+#' of the nonzero eigenvalues of the precision of `x` given the constraints.
+#'
+#' @inheritParams sTiles_qinv
+#' @param d Values added to the diagonal of `Q`.
+#' @return A numeric vector, one value per entry of `d`.
+#' @details With linearly dependent constraints `log|A A^T|` is not defined,
+#'   the values are determined only up to a constant, and a warning says so.
+#' @examples
+#' if (sTiles_available()) {
+#'   Q <- Matrix::bandSparse(100, k = c(0, 1),
+#'                           diagonals = list(rep(4, 100), rep(-1, 99)),
+#'                           symmetric = TRUE)
+#'   sTiles_qlogdet(Q, d = c(0, 1, 10))
+#' }
+#' @export
+sTiles_qlogdet <- function(Q, d = 0, constr = NULL, cores = 1L, ordering = 9L) {
+    q <- .sTiles_q_triplets(Q)
+    cs <- .sTiles_q_constr(constr, q$n)
+    d <- as.double(d)
+    if (!all(is.finite(d))) stop("d has NA or infinite values", call. = FALSE)
+    .sTiles_q_call("sTiles_qlogdet_R", q$n, q$i, q$j, q$x, d, cs$A, cs$nc,
+                   .sTiles_q_whole(cores, "cores"), .sTiles_q_whole(ordering, "ordering", 0))$x
+}
+
+#' The fill-reducing ordering of a sparse symmetric matrix
+#'
+#' The permutation sTiles uses for the Cholesky factorization of `Q`. Only the
+#' sparsity pattern matters.
+#'
+#' @inheritParams sTiles_qsolve
+#' @return A list, indices 1-based: `perm` (`perm[old] = new`), `iperm`
+#'   (`iperm[new] = old`, so `Q[iperm, iperm]` is the reordered matrix) and
+#'   `name`, the ordering used.
+#' @seealso [sTiles_ordering()], the ordering sTiles' own bake-off picks.
+#' @examples
+#' if (sTiles_available()) {
+#'   Q <- Matrix::bandSparse(100, k = c(0, 1),
+#'                           diagonals = list(rep(4, 100), rep(-1, 99)),
+#'                           symmetric = TRUE)
+#'   r <- sTiles_qreordering(Q, ordering = 6)
+#'   r$name
+#' }
+#' @export
+sTiles_qreordering <- function(Q, ordering = 9L, cores = 1L) {
+    q <- .sTiles_q_triplets(Q)
+    .sTiles_q_call("sTiles_qreordering_R", q$n, q$i, q$j, .sTiles_q_whole(cores, "cores"),
+                   .sTiles_q_whole(ordering, "ordering", 0))
 }

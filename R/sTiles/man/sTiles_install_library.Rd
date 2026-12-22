@@ -50,6 +50,8 @@ the first solver it finds among:
   \item `lib/` in a development checkout above the package;
   \item the download cache, newest release first.
 }
+The q-tools ([sTiles_qsolve()] and the others) use `libqtools` from the same
+directory as the solver found, or the file `STILES_QTOOLS_LIB` names.
 }
 
 \examples{

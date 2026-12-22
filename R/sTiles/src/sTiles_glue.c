@@ -64,6 +64,22 @@ typedef int         (*fn_sTiles_solve_LT_t)(int, int, void**, double*, int);
 typedef int         (*fn_sTiles_unbind_t)(int, int, void**);
 typedef int         (*fn_compute_ordering_t)(const int*, const int*, int, int, int, int,
                                              int, int, int*, int*, int*, int*, int*);
+typedef int         (*fn_qsolve_t)(int, const int*, const int*, const double*, long long, double*, int,
+                                   int, int, int, char*, int);
+typedef int         (*fn_qinv_t)(int, const int*, const int*, const double*, long long, const double*, int,
+                                 int, int, int*, int*, double*, long long*, char*, int);
+typedef int         (*fn_qsample_t)(int, const int*, const int*, const double*, long long, int,
+                                    const double*, const double*, const double*, const double*, int,
+                                    const double*, unsigned long, int, int, double*, double*, double*,
+                                    char*, int);
+typedef int         (*fn_qsample_many_t)(int, const int*, const int*, long long, int, const double*,
+                                         const int*, const double*, const double*, const double*,
+                                         const double*, int, unsigned long, int, int, double*, double*,
+                                         double*, char*, int);
+typedef int         (*fn_qlogdet_t)(int, const int*, const int*, const double*, long long, const double*,
+                                    int, const double*, int, int, int, double*, char*, int);
+typedef int         (*fn_qreordering_t)(int, const int*, const int*, long long, int, int, int*, int*,
+                                        char*, int, char*, int);
 
 /* One loaded copy of libstiles. */
 typedef struct {
@@ -264,6 +280,194 @@ SEXP sTiles_ordering_R(SEXP lib_, SEXP i_, SEXP j_, SEXP n_, SEXP tile_, SEXP co
     SET_VECTOR_ELT(out, 5, rng);
     SET_VECTOR_ELT(out, 6, par);
     UNPROTECT(7);
+    return out;
+}
+
+/* ---- q-tools ------------------------------------------------------------- */
+
+/* Q arrives as 0-based triplets with i <= j (.sTiles_q_triplets); A is nc x n
+ * column-major or NULL. The q-tools live in libqtools, which carries its own
+ * copy of sTiles: loaded once, apart from the libstiles copies, so a call never
+ * touches a handle. The library's warnings come back as one string, turned
+ * into R warnings by the R side; an error stops here. */
+
+#define Q_MSG 16384
+
+/* The loaded libqtools. */
+typedef struct {
+    void*             dl;
+    fn_qsolve_t       qsolve;
+    fn_qinv_t         qinv;
+    fn_qsample_t      qsample;
+    fn_qsample_many_t qsample_many;
+    fn_qlogdet_t      qlogdet;
+    fn_qreordering_t  qreordering;
+} qtools_lib;
+
+SEXP sTiles_qtools_open_R(SEXP path_) {
+    const char* path = CHAR(STRING_ELT(path_, 0));
+    qtools_lib* Q = (qtools_lib*) calloc(1, sizeof(qtools_lib));
+    if (!Q) Rf_error("out of memory");
+    Q->dl = lib_open(path);
+    if (!Q->dl) {
+        free(Q);
+        Rf_error("sTiles: could not load '%s' (%s)", path, lib_error());
+    }
+    const char* missing = NULL;
+#define QREQ(field) if (!missing && !bind_one(Q->dl, "sTiles_" #field, &Q->field)) missing = "sTiles_" #field
+    QREQ(qsolve); QREQ(qinv); QREQ(qsample); QREQ(qsample_many); QREQ(qlogdet); QREQ(qreordering);
+#undef QREQ
+    if (missing) {
+        lib_close(Q->dl);
+        free(Q);
+        Rf_error("sTiles: could not resolve symbol '%s' in %s", missing, path);
+    }
+    SEXP ext = PROTECT(R_MakeExternalPtr(Q, R_NilValue, R_NilValue));
+    Rf_setAttrib(ext, R_ClassSymbol, Rf_mkString("sTiles_qtools"));
+    UNPROTECT(1);
+    return ext;
+}
+
+SEXP sTiles_qtools_close_R(SEXP ext) {
+    qtools_lib* Q = (qtools_lib*) R_ExternalPtrAddr(ext);
+    if (!Q) return R_NilValue;
+    lib_close(Q->dl);
+    free(Q);
+    R_ClearExternalPtr(ext);
+    return R_NilValue;
+}
+
+static qtools_lib* q_lib(SEXP ext) {
+    if (TYPEOF(ext) != EXTPTRSXP) Rf_error("not the q-tools library");
+    qtools_lib* Q = (qtools_lib*) R_ExternalPtrAddr(ext);
+    if (!Q) Rf_error("the q-tools library is already closed");
+    return Q;
+}
+
+static const double* opt_real(SEXP x) { return Rf_isNull(x) ? NULL : REAL(x); }
+
+/* list(<names>..., warnings = msg) from n results */
+static SEXP q_result(const char** names, SEXP* values, int n, const char* msg) {
+    SEXP out = PROTECT(Rf_mkNamed(VECSXP, names));
+    for (int k = 0; k < n; ++k) SET_VECTOR_ELT(out, k, values[k]);
+    SET_VECTOR_ELT(out, n, Rf_mkString(msg));
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP sTiles_qsolve_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP v_, SEXP B_, SEXP method_, SEXP cores_,
+                     SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    SEXP X = PROTECT(Rf_duplicate(B_));
+    const int n = Rf_asInteger(n_);
+    const int nrhs = n > 0 ? LENGTH(X) / n : 0;
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qsolve(n, INTEGER(i_), INTEGER(j_), REAL(v_), LENGTH(i_), REAL(X), nrhs,
+                             Rf_asInteger(method_), Rf_asInteger(cores_), Rf_asInteger(ordering_), msg, Q_MSG);
+    if (rc) { UNPROTECT(1); Rf_error("%s", msg); }
+    const char* names[] = {"x", "warnings", ""};
+    SEXP out = q_result(names, &X, 1, msg);
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP sTiles_qinv_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP v_, SEXP A_, SEXP nc_, SEXP cores_, SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    const int n = Rf_asInteger(n_);
+    const long long m = LENGTH(i_);
+    SEXP r = PROTECT(Rf_allocVector(INTSXP, m + n));
+    SEXP c = PROTECT(Rf_allocVector(INTSXP, m + n));
+    SEXP z = PROTECT(Rf_allocVector(REALSXP, m + n));
+    long long nout = 0;
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qinv(n, INTEGER(i_), INTEGER(j_), REAL(v_), m, opt_real(A_), Rf_asInteger(nc_),
+                           Rf_asInteger(cores_), Rf_asInteger(ordering_), INTEGER(r), INTEGER(c), REAL(z), &nout,
+                           msg, Q_MSG);
+    if (rc) { UNPROTECT(3); Rf_error("%s", msg); }
+    SEXP vals[3] = {PROTECT(Rf_lengthgets(r, (R_xlen_t) nout)), PROTECT(Rf_lengthgets(c, (R_xlen_t) nout)),
+                    PROTECT(Rf_lengthgets(z, (R_xlen_t) nout))};
+    const char* names[] = {"row", "col", "x", "warnings", ""};
+    SEXP out = q_result(names, vals, 3, msg);
+    UNPROTECT(6);
+    return out;
+}
+
+SEXP sTiles_qsample_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP v_, SEXP ns_, SEXP b_, SEXP mu_,
+                      SEXP A_, SEXP e_, SEXP nc_, SEXP given_, SEXP seed_, SEXP cores_, SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    const int n = Rf_asInteger(n_), ns = Rf_asInteger(ns_);
+    SEXP x = PROTECT(Rf_allocMatrix(REALSXP, n, ns));
+    SEXP ld = PROTECT(Rf_allocVector(REALSXP, ns));
+    SEXP mean = PROTECT(Rf_allocVector(REALSXP, n));
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qsample(n, INTEGER(i_), INTEGER(j_), REAL(v_), LENGTH(i_), ns, opt_real(b_), opt_real(mu_),
+                              opt_real(A_), opt_real(e_), Rf_asInteger(nc_), opt_real(given_),
+                              (unsigned long) Rf_asReal(seed_), Rf_asInteger(cores_), Rf_asInteger(ordering_),
+                              REAL(x), REAL(ld), REAL(mean), msg, Q_MSG);
+    if (rc) { UNPROTECT(3); Rf_error("%s", msg); }
+    SEXP vals[3] = {x, ld, mean};
+    const char* names[] = {"x", "logdens", "mean", "warnings", ""};
+    SEXP out = q_result(names, vals, 3, msg);
+    UNPROTECT(3);
+    return out;
+}
+
+/* V: m x ng, the values of Gaussian k in column k; ns: ng counts; b, mu: n x ng
+ * or NULL. x and logdens come back concatenated, Gaussian 0 first; mean n x ng. */
+SEXP sTiles_qsample_many_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP V_, SEXP ns_, SEXP b_, SEXP mu_,
+                           SEXP A_, SEXP e_, SEXP nc_, SEXP seed_, SEXP cores_, SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    const int n = Rf_asInteger(n_), ng = LENGTH(ns_);
+    long long total = 0;
+    for (int k = 0; k < ng; ++k) total += INTEGER(ns_)[k];
+    SEXP x = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) (total * n)));
+    SEXP ld = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) total));
+    SEXP mean = PROTECT(Rf_allocMatrix(REALSXP, n, ng));
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qsample_many(n, INTEGER(i_), INTEGER(j_), LENGTH(i_), ng, REAL(V_), INTEGER(ns_),
+                                   opt_real(b_), opt_real(mu_), opt_real(A_), opt_real(e_), Rf_asInteger(nc_),
+                                   (unsigned long) Rf_asReal(seed_), Rf_asInteger(cores_),
+                                   Rf_asInteger(ordering_), REAL(x), REAL(ld), REAL(mean), msg, Q_MSG);
+    if (rc) { UNPROTECT(3); Rf_error("%s", msg); }
+    SEXP vals[3] = {x, ld, mean};
+    const char* names[] = {"x", "logdens", "mean", "warnings", ""};
+    SEXP out = q_result(names, vals, 3, msg);
+    UNPROTECT(3);
+    return out;
+}
+
+SEXP sTiles_qlogdet_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP v_, SEXP d_, SEXP A_, SEXP nc_, SEXP cores_,
+                      SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    SEXP out_ = PROTECT(Rf_allocVector(REALSXP, LENGTH(d_)));
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qlogdet(Rf_asInteger(n_), INTEGER(i_), INTEGER(j_), REAL(v_), LENGTH(i_), REAL(d_),
+                              LENGTH(d_), opt_real(A_), Rf_asInteger(nc_), Rf_asInteger(cores_),
+                              Rf_asInteger(ordering_), REAL(out_), msg, Q_MSG);
+    if (rc) { UNPROTECT(1); Rf_error("%s", msg); }
+    const char* names[] = {"x", "warnings", ""};
+    SEXP out = q_result(names, &out_, 1, msg);
+    UNPROTECT(1);
+    return out;
+}
+
+/* perm and iperm come back 1-based */
+SEXP sTiles_qreordering_R(SEXP lib_, SEXP n_, SEXP i_, SEXP j_, SEXP cores_, SEXP ordering_) {
+    qtools_lib* L = q_lib(lib_);
+    const int n = Rf_asInteger(n_);
+    SEXP perm = PROTECT(Rf_allocVector(INTSXP, n));
+    SEXP iperm = PROTECT(Rf_allocVector(INTSXP, n));
+    char name[128];
+    char* msg = R_alloc(Q_MSG, 1);
+    const int rc = L->qreordering(n, INTEGER(i_), INTEGER(j_), LENGTH(i_), Rf_asInteger(cores_),
+                                  Rf_asInteger(ordering_), INTEGER(perm), INTEGER(iperm), name, (int) sizeof name,
+                                  msg, Q_MSG);
+    if (rc) { UNPROTECT(2); Rf_error("%s", msg); }
+    for (int k = 0; k < n; ++k) { INTEGER(perm)[k] += 1; INTEGER(iperm)[k] += 1; }
+    SEXP vals[3] = {perm, iperm, PROTECT(Rf_mkString(name))};
+    const char* names[] = {"perm", "iperm", "name", "warnings", ""};
+    SEXP out = q_result(names, vals, 3, msg);
+    UNPROTECT(3);
     return out;
 }
 
@@ -605,6 +809,14 @@ static const R_CallMethodDef CallEntries[] = {
     {"sTiles_version_R",       (DL_FUNC) &sTiles_version_R,         1},
     {"sTiles_has_ordering_R",  (DL_FUNC) &sTiles_has_ordering_R,    1},
     {"sTiles_ordering_R",      (DL_FUNC) &sTiles_ordering_R,        6},
+    {"sTiles_qtools_open_R",   (DL_FUNC) &sTiles_qtools_open_R,     1},
+    {"sTiles_qtools_close_R",  (DL_FUNC) &sTiles_qtools_close_R,    1},
+    {"sTiles_qsolve_R",        (DL_FUNC) &sTiles_qsolve_R,          9},
+    {"sTiles_qinv_R",          (DL_FUNC) &sTiles_qinv_R,            9},
+    {"sTiles_qsample_R",       (DL_FUNC) &sTiles_qsample_R,        15},
+    {"sTiles_qsample_many_R",  (DL_FUNC) &sTiles_qsample_many_R,   14},
+    {"sTiles_qlogdet_R",       (DL_FUNC) &sTiles_qlogdet_R,        10},
+    {"sTiles_qreordering_R",   (DL_FUNC) &sTiles_qreordering_R,     6},
     {NULL, NULL, 0}
 };
 

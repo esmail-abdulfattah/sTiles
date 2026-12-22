@@ -8,7 +8,6 @@
  *
  * Developed by Esmail Abdul Fattah and the sTiles team at KAUST.
  *
- * @date June 16, 2025
  * @author
  *   Esmail Abdul Fattah<br>
  *   esmail.abdulfattah@kaust.edu.sa
@@ -33,9 +32,9 @@
 #define STILES_PARAM_TILE_SIZE             1
 #define STILES_PARAM_ORDERING_MODE         2   /* bake-off candidate digit list */
 #define STILES_PARAM_TILE_TYPE             3
-#define STILES_PARAM_TILE_ORDERING_MODE    4
-#define STILES_PARAM_TILE_ORDERING_SIZE    5
-#define STILES_PARAM_FORCE_ND              6
+#define STILES_PARAM_TILE_ORDERING_MODE    4   /* DEPRECATED: reserved, no effect */
+#define STILES_PARAM_TILE_ORDERING_SIZE    5   /* DEPRECATED: reserved, no effect */
+#define STILES_PARAM_FORCE_ND              6   /* DEPRECATED: reserved, no effect */
 #define STILES_PARAM_INVERSE_STORAGE       7
 #define STILES_PARAM_USE_OMP               8
 #define STILES_PARAM_SEMISPARSE_IMPL       9
@@ -79,6 +78,7 @@
 #define STILES_ORD_AMD                     6   /* Approximate minimum degree   */
 #define STILES_ORD_CAMD                    7   /* Constrained AMD              */
 #define STILES_ORD_COLAMD                  8   /* Column AMD                   */
+#define STILES_ORD_TMETIS                  9   /* Parallel METIS (OpenMP ND)   */
 
 /* STILES_PARAM_TILE_TYPE */
 #define STILES_TILE_DENSE                  0   /* Dense tiles                   */
@@ -87,9 +87,9 @@
 #define STILES_TILE_AUTO_SELECT            3   /* Auto: resolve 0/1/2 after symbolic */
 #define STILES_TILE_DENSE_SEMISPARSE       3   /* DEPRECATED alias of AUTO_SELECT */
 
-/* STILES_PARAM_FORCE_ND */
-#define STILES_ND_AUTO                     0   /* Auto-detect ordering          */
-#define STILES_ND_FORCE                    1   /* Force nested dissection       */
+/* DEPRECATED: sTiles_force_ND has no effect (forced ND was removed) */
+#define STILES_ND_AUTO                     0
+#define STILES_ND_FORCE                    1
 
 /* STILES_PARAM_INVERSE_STORAGE */
 #define STILES_INV_OVERWRITE               0   /* Overwrite factor in-place     */
@@ -124,6 +124,11 @@
 /* STILES_PARAM_BW_MODE */
 #define STILES_BW_CONSERVATIVE             0   /* Bandwidth = tile width - 1    */
 #define STILES_BW_TIGHT                    1   /* Bandwidth = la - fa           */
+
+/* sTiles_set_sparse_wide_solve */
+#define STILES_WIDE_SOLVE_PROBE            0   /* Time both paths once, keep the winner */
+#define STILES_WIDE_SOLVE_BLOCKS           1   /* Column blocks, no timing      */
+#define STILES_WIDE_SOLVE_SUPERNODAL       2   /* Supernodal, no timing         */
 
 #ifdef __cplusplus
 extern "C" {
@@ -160,6 +165,7 @@ void sTiles_print_version(void);
  * to this function overrides the environment.
  */
 void sTiles_set_log_level(int);
+
 void sTiles_set_tile_size(int);
 int  sTiles_return_tile_size(void);
 int  sTiles_get_auto_tile_size(void);
@@ -176,15 +182,14 @@ void sTiles_set_control_param(int index, int value);
  *   - 0: Semisparse pruning mode (set via sTiles_set_correction_mode)
  *   - 1: Tile size (set via sTiles_set_tile_size; -1 = auto, the default)
  *   - 2: Ordering candidate list (set via sTiles_set_ordering_mode):
- *        0 = adaptive (default); digits 1..8 = exact candidate set
- *        (1=RCM 2=METIS 3=SCOTCH 4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD)
+ *        0 = adaptive (default); digits 1..9 = exact candidate set
+ *        (1=RCM 2=METIS 3=SCOTCH 4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD
+ *        9=TMETIS)
  *   - 3: Tile type mode (set via sTiles_set_tile_type_mode):
  *        0=dense, 1=semisparse, 2=non-uniform, 3=auto, 4=multifrontal
  *        Default: 3 (auto) on all platforms; 4 is never auto-selected
- *   - 4: Tile ordering mode (set via sTiles_set_tile_ordering_mode)
- *   - 5: Tile ordering size (set via sTiles_set_tile_ordering_size;
- *        -1 = auto: tile_size/2, the default)
- *   - 6: Force nested dissection mode (set via sTiles_force_ND)
+ *   - 4, 5, 6: reserved (formerly tile ordering mode/size and forced nested
+ *        dissection; partitioning is automatic now)
  *   - 7: Inverse storage mode (set via sTiles_set_inverse_storage_mode)
  *   - 8: Parallelization mode (set via sTiles_set_use_omp): 0=pthreads, 1=OMP
  *        Default: pthreads on Linux, OMP on macOS
@@ -209,9 +214,9 @@ const char* sTiles_get_param_description(int index);
 void sTiles_reset_control_param(int index);
 void sTiles_reset_all_params(void);
 
-/** Bake-off candidate list: 0 = adaptive (default); digits 1..8 select the
+/** Bake-off candidate list: 0 = adaptive (default); digits 1..9 select the
  *  exact set of orderings to evaluate (STILES_ORD_*: 1=RCM 2=METIS 3=SCOTCH
- *  4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD). A single digit pins one
+ *  4=ASCOTCH 5=FSCOTCH 6=AMD 7=CAMD 8=COLAMD 9=TMETIS). A single digit pins one
  *  ordering, e.g. sTiles_set_ordering_mode(STILES_ORD_AMD). */
 void sTiles_set_ordering_mode(int value);
 
@@ -234,8 +239,9 @@ void sTiles_set_ordering_mode(int value);
  *  range, parent    [n+1] and [n] out, the separator tree of a nested winner:
  *                   block k spans permuted positions [range[k], range[k+1]) and
  *                   parent[k] is its parent block, -1 at a root. Both may be
- *                   NULL. Minimum-degree orderings and RCM have no such
- *                   structure and leave *nblocks at 0.
+ *                   NULL. SCOTCH, FSCOTCH and TMETIS return one; minimum-
+ *                   degree orderings and RCM have no such structure and leave
+ *                   *nblocks at 0.
  *  nblocks          out, number of blocks written, 0 when not nested
  *
  *  Returns the STILES_ORD_* id of the ordering that won, or -1 on failure. */
@@ -244,15 +250,49 @@ int  sTiles_compute_ordering(const int* rows, const int* cols, int n, int nnz,
                              int move_dense_last,
                              int* perm, int* iperm,
                              int* range, int* parent, int* nblocks);
-void sTiles_set_tile_ordering_mode(int value);
+
+/** Exact size of the Cholesky factor L of P A P^T, without factorizing and
+ *  without a solver handle.
+ *
+ *  rows/cols/n/nnz  the pattern of the symmetric matrix A as COO, 0-based:
+ *                   either triangle or both; duplicates and a missing diagonal
+ *                   are fine (no values are read)
+ *  perm             [n] old -> new, as sTiles_compute_ordering returns it;
+ *                   NULL scores A in its given order
+ *  flops            out, sum over the columns of L of (column count)^2, the
+ *                   Cholesky work measure the ordering race uses (may be NULL)
+ *
+ *  Returns nnz(L), diagonal included, or -1 on invalid input. The fill-in is
+ *  nnz(L) minus the number of distinct entries in the lower triangle of A,
+ *  diagonal included. */
+long long sTiles_compute_fill(const int* rows, const int* cols, int n, int nnz,
+                              const int* perm, double* flops);
+
+/** The nonzero pattern of the Cholesky factor L of P A P^T (original entries
+ *  plus fill), as lower CSC in the permuted numbering, without factorizing.
+ *
+ *  rows/cols/n/nnz/perm  as for sTiles_compute_fill
+ *  colptr  [n+1] out (required): column j of L is rowind[colptr[j] ..
+ *          colptr[j+1]-1], 0-based; colptr[n] = nnz(L)
+ *  rowind  [nnz(L)] out: row indices, ascending in each column, so the
+ *          diagonal comes first. NULL fills only colptr
+ *
+ *  Two calls: first with rowind = NULL to get nnz(L), allocate rowind, then
+ *  again. Returns nnz(L), or -1 on invalid input. */
+long long sTiles_compute_fill_pattern(const int* rows, const int* cols, int n, int nnz,
+                                      const int* perm, long long* colptr, int* rowind);
 /** DEPRECATED, no effect (slot 16 is never read). */
 void sTiles_set_tile_first_ordering_mode(int value);
-void sTiles_set_tile_ordering_size(int value);
 /** DEPRECATED, no effect (slot 13 is never read). */
 void sTiles_set_tile_ordering_min_dim(int value);
+/** DEPRECATED, no effect (forced ND and its tile ordering were removed). */
+void sTiles_set_tile_ordering_mode(int value);
+/** DEPRECATED, no effect (forced ND and its tile ordering were removed). */
+void sTiles_set_tile_ordering_size(int value);
+/** DEPRECATED, no effect: partitioning is automatic now. */
+void sTiles_force_ND(int enable);
 void sTiles_set_correction_mode(int value);
 void sTiles_set_tile_type_mode(int value);
-void sTiles_force_ND(int enable);
 void sTiles_set_inverse_storage_mode(int mode);
 int  sTiles_get_inverse_storage_mode(void);
 void sTiles_set_use_omp(int mode);
@@ -281,6 +321,14 @@ void sTiles_set_memory_estimate(int enable);
 int  sTiles_get_memory_estimate(void);
 void sTiles_set_bw_mode(int mode);
 int  sTiles_get_bw_mode(void);
+/** Sparse backend, a solve with more columns than the block width (tile size).
+ *  STILES_WIDE_SOLVE_PROBE (default): the first such solve of a factor times
+ *  column blocks against supernodal and keeps the winner; worth it when the
+ *  factor is solved many times. STILES_WIDE_SOLVE_BLOCKS / _SUPERNODAL fix the
+ *  path with no timing, for a caller that factors once and solves once.
+ *  Call sTiles_expert_user() first, and set it before sTiles_init. */
+void sTiles_set_sparse_wide_solve(int mode);
+int  sTiles_get_sparse_wide_solve(void);
 // Global enable for the corner-probe tree-reduction activation. 0 = off (default), 1 = on.
 // Call sTiles_expert_user() first. Env var STILES_CORNER_PROBE_ACTIVATE=1 is also honored.
 void sTiles_set_tree_path_enable(int on);
@@ -307,7 +355,9 @@ void sTiles_set_rescale_cores(const int* rescale_list, int num_counts);
 void sTiles_set_user_permutation(int group_index, const int* perm, int n, bool force);
 void sTiles_clear_user_permutation(int group_index);
 void sTiles_clear_all_user_permutations(void);
+/** DEPRECATED, no effect (forced ND partition sizes were removed). */
 void sTiles_set_partition_sizes(int group_index, int p1_size, int p2_size, int sep_size, bool force);
+/** DEPRECATED, no effect (forced ND partition sizes were removed). */
 void sTiles_clear_partition_sizes(int group_index);
 const int* sTiles_get_partition_sizes(int group_index, void** stile);
 
@@ -521,9 +571,6 @@ double sTiles_debug_matrix(int, int, void** );
  *   - sTiles_set_ordering_mode()
  *   - sTiles_set_correction_mode()
  *   - sTiles_set_tile_type_mode()
- *   - sTiles_set_tile_ordering_mode()
- *   - sTiles_set_tile_ordering_size()
- *   - sTiles_force_ND()
  *   - sTiles_set_inverse_storage_mode()
  *   - sTiles_set_control_param()
  *
@@ -538,7 +585,18 @@ double sTiles_GetGroupMemoryUsage(int);
 double sTiles_GetGroupsMemoryUsage(void);
 void   sTiles_freeGroup(int);
 void   sTiles_quit(void);
-int    sTiles_check(void**);
+
+/**
+ * @brief Quick self-check: factor, solve and invert a 4x4 matrix, then free all.
+ *
+ * Also warms the library up (e.g. before a server forks). Call it before
+ * creating any sTiles object; leaves no objects, threads or pinning behind.
+ *
+ * @param verbose 0 = silent; otherwise one result line on stderr.
+ * @return 0 ok, 1 wrong numbers, 2 refused (an object exists), else the
+ *         status of the failing call.
+ */
+int    sTiles_small_test(int verbose);
 
 //==============================================================================
 // Memory Estimation (call before sTiles_create to check if matrix fits in RAM)
