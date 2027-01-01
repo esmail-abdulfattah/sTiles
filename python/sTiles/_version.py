@@ -1,3 +1,3 @@
 # Single source of truth for the sTiles Python package version.
 # Date-based (CalVer): YYYY.M.D. Bump with ../release.sh (stamps today's date).
-__version__ = "2026.12.22"
+__version__ = "2027.1.1"
